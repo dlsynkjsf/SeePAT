@@ -33,6 +33,20 @@ COMMANDS = {
     "pia": ("scripts.pia_assessment", "Run/resume PIA on the fixed 1,000 external requests"),
 }
 
+# Short display names for local-inference phases. Keys are the phase text emitted by
+# the hash-pinned package, which stays unchanged.
+STAGE_LABELS = {
+    "local inputs": "checking video",
+    "initialize speech and vision": "loading audio and face models",
+    "prepare local videos": "preprocessing + feature extraction",
+    "apply frozen Train calibration; input-video forests only": "calibrating lip measurements",
+    "complete": "preprocessing done",
+    "frozen prediction": "loading trained model",
+    "score verdict events": "fusion + classification",
+    "compact explanation": "writing forensic trace",
+    "local inference complete": "done",
+}
+
 
 def progress_line(record):
     """One-line replacement for live_progress.format_live_progress."""
@@ -43,7 +57,8 @@ def progress_line(record):
     parts = [f"{stamp} {record['status']}"]
     if int(record.get("jobs_total", 1)) > 1:
         parts.append(f"job {record.get('job_index', 0)}/{record['jobs_total']} {record.get('job', '')}")
-    parts.append(str(record.get("phase") or "starting"))
+    phase = str(record.get("phase") or "starting")
+    parts.append(STAGE_LABELS.get(phase, phase))
     if total:
         parts.append(f"{done}/{total} ({min(1.0, done / total):.0%})")
     if record.get("error"):

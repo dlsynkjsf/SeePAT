@@ -89,6 +89,16 @@ def test_tracker_is_one_line_without_editing_the_pinned_formatter(monkeypatch):
     assert "\n" not in line and line.endswith(" running | train epoch 3/10 | 4/8 (50%)")
 
 
+def test_local_inference_phases_show_module_labels_for_every_emitted_phase():
+    line = cli.progress_line({"status": "running", "phase": "prepare local videos", "finished": 0, "total": 1})
+    assert line.endswith("| preprocessing + feature extraction | 0/1 (0%)")
+    source = Path(cli.__file__).resolve().parents[1] / "src/seepat"
+    emitted = "".join((source / name).read_text(encoding="utf-8") for name in (
+        "inference/local_inference_workflow.py", "inference/local_raw_inputs.py", "verdict.py"))
+    assert all(f'progress("{phase}"' in emitted for phase in cli.STAGE_LABELS)
+    assert all(label.isascii() for label in cli.STAGE_LABELS.values())  # The worker log may not be UTF-8.
+
+
 @pytest.mark.parametrize("script,args,expected", [
     ("seepat.py", [], ["ui"]),
     ("seepat.py", ["train", "--help"], ["train", "--help"]),

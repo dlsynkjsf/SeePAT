@@ -154,6 +154,20 @@ def test_reports_preserve_outcome_and_missing_evidence(store, verdict):
     assert store.snapshot(item['id'])['status'] == 'failed'
 
 
+def test_another_cutoff_reclassifies_the_saved_score_for_display_only(store):
+    item = upload(store)
+    output = complete(store, item['id'], 'authentic')  # saved score .2, saved cutoff .5
+    before = file_sha256(output / 'explanation/report.json')
+    lower = store.report(output, cutoff=.15)
+    assert lower['verdict'] == 'manipulated' and lower['threshold'] == .15
+    assert 'manipulated (fake)' in lower['plain']
+    assert 'meets or exceeds the decision cutoff (0.150000)' in lower['technical']
+    assert store.report(output, cutoff=.2)['verdict'] == 'manipulated'  # a score equal to the cutoff is flagged
+    assert store.report(output, cutoff=.25)['verdict'] == 'authentic'
+    assert store.report(output)['verdict'] == 'authentic' and store.report(output)['threshold'] == .5
+    assert file_sha256(output / 'explanation/report.json') == before
+
+
 def test_partial_stages_require_preservation_and_worker_errors_are_not_verdicts(store):
     item = upload(store)
     folder = store.folder(item['id'])
@@ -234,6 +248,39 @@ def test_native_selection_progress_explanation_toggle_and_review_keep_saved_evid
         app.load_job(identity)
         app.buttons()
         assert app.verdict['text'] == 'Not evaluated' and app.review.winfo_manager() == ''
+    finally:
+        app.close()
+
+
+def test_cutoff_choice_defaults_to_the_saved_threshold_and_resets_for_another_video(store, native_window):
+    first, second = upload(store, 'first.mp4'), upload(store, 'second.mp4')
+    complete(store, first['id'], 'authentic')  # saved score .2, saved cutoff .5
+    complete(store, second['id'], 'authentic')
+    root = native_window
+    try:
+        app = ui.Desktop(root, store, player_factory=FakeVideo)
+        assert app.cutoff_choice.instate(['disabled'])
+        app.recent.set(next(name for name, identity in app.job_items.items() if identity == first['id']))
+        app.load_saved()
+        assert app.cutoff.get() == '0.500 (default)' and app.cutoff_choice.instate(['!disabled'])
+        assert list(app.cutoff_choice['values']) == ['0.05', '0.10', '0.15', '0.20', '0.25', '0.30',
+                                                     '0.35', '0.40', '0.45', '0.500 (default)']
+        app.cutoff.set('0.15')
+        app.apply_cutoff()
+        assert app.verdict['text'] == 'Manipulated (fake)'
+        text = app.trace.get('1.0', 'end')
+        assert text.startswith('What-if view at cutoff 0.15. Saved result: Authentic (real) at 0.500')
+        assert 'classified this video as manipulated (fake)' in text
+        app.detail_view.set('Evidence details')
+        app.render_text()
+        assert 'decision cutoff (0.150000)' in app.trace.get('1.0', 'end')
+        app.recent.set(next(name for name, identity in app.job_items.items() if identity == second['id']))
+        app.load_saved()
+        assert app.cutoff.get() == '0.500 (default)' and app.verdict['text'] == 'Authentic (real)'
+        assert 'What-if' not in app.trace.get('1.0', 'end')
+        app.mode.set('Saved examples')
+        app.switch_mode()
+        assert app.cutoff_choice.instate(['disabled'])
     finally:
         app.close()
 

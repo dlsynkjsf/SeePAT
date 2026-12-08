@@ -19,7 +19,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "src")]
 
 from scripts.assessment_runtime import archive_lock, process_alive
 from scripts.report_wording import video_summary
-from scripts.seepat_cli import compact_progress
+from scripts.seepat_cli import STAGE_LABELS, compact_progress
 from seepat.artifacts import atomic_write_json, file_sha256
 from seepat.inference.xai_paragraphs import human_summary
 
@@ -32,11 +32,18 @@ INK, NAVY, ACCENT = "#203247", "#17324d", "#137d88"
 OUTCOME_COLORS = {"authentic": "#22634b", "manipulated": "#98442e", "not_evaluated": "#667485"}
 VERDICT_LABELS = {"authentic": "Authentic (real)", "manipulated": "Manipulated (fake)", "not_evaluated": "Not evaluated"}
 FINAL = {"complete", "failed", "interrupted"}
+CUTOFFS = [step / 100 for step in range(5, 55, 5)]  # What-if choices 0.05-0.50; the saved cutoff stays the default.
 logger = logging.getLogger(__name__)
 
 
 def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def cutoff_options(saved):
+    """Label -> cutoff in ascending order, with the saved cutoff marked as the default."""
+    return {f"{value:.3f} (default)" if value == saved else f"{value:.2f}": value
+            for value in sorted({*CUTOFFS, saved})}
 
 
 def refuse_locked(source):
@@ -159,7 +166,8 @@ class Analyses:
                 raise
             return self.snapshot(identity)
 
-    def report(self, output, source=None):
+    def report(self, output, source=None, cutoff=None):
+        """Read a sealed report; a cutoff re-reads its saved score for display, never the saved files."""
         workflow = read(output / "summary.json")
         if workflow["status"] != "complete" or set(workflow["stage_summaries"]) != STAGES.keys():
             raise ValueError("The analysis does not have three completed stages")
@@ -179,6 +187,9 @@ class Analyses:
         video = report["videos"][0]
         if source and video["video_id"] != "local-" + source["sha256"][:24]:
             raise ValueError("The saved report belongs to another video")
+        if cutoff is not None and video["verdict"] != "not_evaluated":
+            video = {**video, "threshold": cutoff,
+                     "verdict": "manipulated" if video["video_score"] >= cutoff else "authentic"}
         _, _, technical = human_summary(video).partition("\n\n")
         plain = video_summary(video, output, report.get("input_bindings", []))
         technical = technical.removeprefix("Technical details: ")
@@ -359,10 +370,17 @@ class Desktop:
         self.verdict = ttk.Label(result, text="No result yet", font=("Segoe UI", 19, "bold"), wraplength=420)
         self.verdict.pack(anchor="w", pady=(0, 8))
         ttk.Label(result, text="XAI Forensic Trace", foreground="#65768a").pack(anchor="w", pady=(0, 12))
+        views = ttk.Frame(result)
+        views.pack(fill="x", pady=(0, 8))
         self.detail_view = tk.StringVar(value="Video summary")
-        self.detail_choice = ttk.Combobox(result, textvariable=self.detail_view,
-            values=list(REPORT_VIEWS), state="disabled")
-        self.detail_choice.pack(fill="x", pady=(0, 8))
+        self.detail_choice = ttk.Combobox(views, textvariable=self.detail_view,
+            values=list(REPORT_VIEWS), state="disabled", width=16)
+        self.detail_choice.pack(side="left", fill="x", expand=True)
+        self.cutoff, self.cutoff_items, self.view = tk.StringVar(), {}, None
+        self.cutoff_choice = ttk.Combobox(views, textvariable=self.cutoff, state="disabled", width=14)
+        self.cutoff_choice.pack(side="right")
+        self.cutoff_choice.bind("<<ComboboxSelected>>", self.apply_cutoff)
+        ttk.Label(views, text="Cutoff").pack(side="right", padx=(12, 6))
         self.detail_choice.bind("<<ComboboxSelected>>", lambda event: self.render_text())
         self.trace = ScrolledText(result, height=10, wrap="word", font=("Segoe UI", 11),
             relief="flat", borderwidth=0, background="#f5f8fa", foreground=INK,
@@ -385,6 +403,7 @@ class Desktop:
     def clear(self):
         self.player.close()
         self.current = self.source = self.selected = self.output = None
+        self.reset_cutoff()
         self.filename.set("Choose a video to begin")
         self.verdict.configure(text="No result yet", foreground=INK)
         self.detail_view.set("Video summary")
@@ -485,6 +504,7 @@ class Desktop:
         self.current = item
         self.filename.set(item["filename"])
         status, p = item["status"], item.get("progress", {})
+        phase = p.get("phase") or "Local workflow"
         done, total = p.get("finished") or 0, p.get("total") or 0
         self.progress.configure(maximum=total or 1, value=(total or 1) if status == "complete" else done)
         if status in {"queued", "running"} and not item.get("saved"):
@@ -492,20 +512,41 @@ class Desktop:
         else:
             self.progress.pack_forget()
         self.status.set("Saved example report - no new analysis" if item.get("saved") else
-                        f'{status.capitalize()} | {p.get("phase") or "Local workflow"}' + (f" | {done}/{total}" if total else ""))
+                        f'{status.capitalize()} | {STAGE_LABELS.get(phase, phase)}' + (f" | {done}/{total}" if total else ""))
         report = item.get("report")
-        self.verdict.configure(text=VERDICT_LABELS[report["verdict"]] if report else
+        if changed or not (report and self.cutoff_items):
+            self.reset_cutoff()
+        cutoff = self.cutoff_items.get(self.cutoff.get())
+        # Another cutoff re-reads the same saved score; the model, saved report and files stay unchanged.
+        self.view = (self.store.report(self.output, cutoff=cutoff)
+                     if report and cutoff is not None and cutoff != report["threshold"] else report)
+        self.verdict.configure(text=VERDICT_LABELS[self.view["verdict"]] if self.view else
             "Processing stopped" if status in {"failed", "interrupted"} else "No result yet",
-            foreground=OUTCOME_COLORS.get((report or {}).get("verdict"), INK))
+            foreground=OUTCOME_COLORS.get((self.view or {}).get("verdict"), INK))
         self.render_text()
         if changed:
             self.player.load(self.source)
 
+    def reset_cutoff(self):
+        """Offer the what-if cutoffs around a scored report's saved cutoff, selected by default."""
+        report = (self.current or {}).get("report")
+        saved = report["threshold"] if report and report["video_score"] is not None else None
+        self.cutoff_items = {} if saved is None else cutoff_options(saved)
+        self.cutoff_choice.configure(values=list(self.cutoff_items))
+        self.cutoff.set(next((label for label, value in self.cutoff_items.items() if value == saved), ""))
+        self.view = report
+
+    def apply_cutoff(self, _event=None):
+        self.load_choice(lambda: self.show(self.current))
+
     def render_text(self):
-        item = self.current or {}
+        item, view = self.current or {}, self.view
         report = item.get("report")
         placeholder = "Analyze your video to see its explanation." if self.mode.get() == "Your video" else "Choose a saved example to view its explanation."
-        self.text(report[REPORT_VIEWS[self.detail_view.get()]] if report else item.get("error") or placeholder)
+        note = "" if view is report else (
+            f"What-if view at cutoff {view['threshold']:.2f}. Saved result: {VERDICT_LABELS[report['verdict']]} "
+            f"at {report['threshold']:.3f}; the model and saved report are unchanged.\n\n")
+        self.text(note + view[REPORT_VIEWS[self.detail_view.get()]] if view else item.get("error") or placeholder)
 
     def buttons(self):
         active, item = self.store.active(), self.current or {}
@@ -514,6 +555,7 @@ class Desktop:
         self.choose.configure(state="disabled" if active else "normal")
         self.analyze.configure(state="normal" if self.selected and not active else "disabled")
         self.detail_choice.configure(state="readonly" if report else "disabled")
+        self.cutoff_choice.configure(state="readonly" if self.cutoff_items else "disabled")
         for button in (self.resume, self.review, self.reports):
             button.pack_forget()
         if item.get("can_resume") and not active and self.mode.get() == "Your video":
