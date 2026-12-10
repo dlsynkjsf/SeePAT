@@ -11,6 +11,8 @@ Undergraduate thesis, University of Santo Tomas: *SeePAT: Detecting Audio-Visual
 Inconsistencies in Generative AI Using Bilabial Consonant Alignment through a
 Hybrid CNN-Transformer Temporal Fusion Architecture.*
 
+Source code: <https://github.com/dlsynkjsf/SeePAT>
+
 ## Setup
 
 Use Python 3.11 or 3.12. From this folder:
@@ -39,6 +41,55 @@ Cutoff list shows the verdict the saved score would get at cutoffs from 0.05 to
 model or the saved report.
 
 Tests: `.venv\Scripts\python.exe -m pytest -q`
+
+`START_UI.cmd` opens the app with a double-click. `seepat.cmd` takes the same
+commands as `python seepat.py` and sets up the import paths for you.
+
+## Repository layout
+
+| Path | Contents |
+| --- | --- |
+| `src/seepat/preprocessing/` | Audio cleanup, Whisper transcription, MFA alignment, face tracking, VILD lip measurements and bilabial clip extraction |
+| `src/seepat/models/` | Video Swin, EfficientNetV2-S + TempCNN and the fusion model |
+| `src/seepat/training/` | Training, calibration, readiness checks and fold studies |
+| `src/seepat/inference/` | Scoring a new video with the saved model and writing the XAI report |
+| `src/seepat/data/` | Dataset inventory, sampling and selective archive extraction |
+| `scripts/` | Command line, desktop app, video player and the PIA baseline runner |
+| `configs/` | Model, preprocessing, subset and training settings (see `configs/README.md`) |
+| `containers/` | Docker images for the PIA baseline |
+| `tests/` | Unit and synthetic tests |
+
+## Commands
+
+`python seepat.py COMMAND --help` lists each command's options.
+
+| Command | What it does |
+| --- | --- |
+| `ui` | Opens the desktop app (the default with no command) |
+| `run`, `watch`, `verify` | Run a workflow config, follow its progress from a second terminal, or check its saved outputs |
+| `preprocess` | Prepare videos: audio, alignment, face tracks and clips |
+| `readiness` | Run a short training pass and a resume check before a full run |
+| `train` | Train or resume one model, or a set of runs with `--config` |
+| `calibrate` | Fit the Train calibration or apply a frozen one |
+| `verdict` | Score prepared videos or pick a cutoff on Validation |
+| `xai` | Show a saved XAI Forensic Trace |
+| `data` | Inventory, sample and extract dataset videos |
+| `pia` | Run or resume the PIA baseline on the 1,000 external videos |
+
+To repeat the training from the dataset videos, run these in order. A stage
+that was interrupted picks up from its completed work when you run it again.
+
+```bat
+python seepat.py run --config configs/workflow_scaled.yaml
+python seepat.py train --config configs/training_readiness.yaml
+python seepat.py train --config configs/training_experiments.yaml
+```
+
+The first preprocesses and calibrates the Train and Validation subsets. The
+second trains each model for one epoch; set `epochs` to 2 in that file and run
+it again to check that a checkpoint resumes. The third does the full training
+runs. We trained on an RTX 4060 with 8 GB and used a 4 GB RTX 3050 only for the
+app and tests.
 
 ## Data
 
